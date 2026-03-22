@@ -1,0 +1,7 @@
+{
+  "name": "pi-autoresearch-bash",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Bash-first port of pi-autoresearch for Claude Code CLI, Codex CLI, and other coding harnesses.",
+  "license": "MIT"
+}

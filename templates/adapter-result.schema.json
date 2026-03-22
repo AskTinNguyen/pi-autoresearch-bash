@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["description", "hypothesis"],
+  "properties": {
+    "description": {
+      "type": "string",
+      "description": "Short summary of the single experiment attempted."
+    },
+    "hypothesis": {
+      "type": "string",
+      "description": "Why this experiment might improve the primary metric."
+    },
+    "notes": {
+      "type": "string",
+      "description": "Extra details worth preserving for future iterations."
+    },
+    "ideas": {
+      "type": "array",
+      "description": "Promising deferred ideas to append to autoresearch.ideas.md.",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}
