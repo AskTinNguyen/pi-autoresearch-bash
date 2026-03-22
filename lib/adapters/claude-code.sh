@@ -13,8 +13,13 @@ ar_adapter_claude_code() {
   ar_require_cmd claude
 
   local model_args=()
+  local extra_args=()
   if [[ -n "${AUTORESEARCH_CLAUDE_MODEL:-}" ]]; then
     model_args+=(--model "$AUTORESEARCH_CLAUDE_MODEL")
+  fi
+  if [[ -n "${AUTORESEARCH_CLAUDE_EXTRA_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    extra_args=( ${AUTORESEARCH_CLAUDE_EXTRA_ARGS} )
   fi
 
   local permission_mode="${AUTORESEARCH_CLAUDE_PERMISSION_MODE:-bypassPermissions}"
@@ -29,10 +34,18 @@ ar_adapter_claude_code() {
         --dangerously-skip-permissions \
         --add-dir "$AR_WORK_DIR" \
         "${model_args[@]}" \
+        "${extra_args[@]}" \
         "$(<"$prompt_file")" 2>&1
     )"; then
-    ar_die "claude adapter failed: $output"
+    AR_ADAPTER_ERROR="claude adapter failed: $output"
+    return 1
+  fi
+
+  if [[ -z "$output" ]]; then
+    AR_ADAPTER_ERROR="claude adapter returned empty output"
+    return 1
   fi
 
   printf '%s\n' "$output" > "$result_file"
+  return 0
 }

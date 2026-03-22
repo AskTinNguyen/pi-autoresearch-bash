@@ -18,13 +18,16 @@ This repo ports the core of `pi-autoresearch` into a bash-first supervisor.
 
 - Pi extension tools -> bash CLI commands
 - `/autoresearch` command -> `autoresearch <subcommand>`
-- widget/dashboard -> text `status`
+- widget/dashboard -> `status`, `status --json`, and `watch`
 - session hooks -> lock file + loop supervisor
 - prompt injection -> adapter-generated prompt per iteration
 
-## New bash-specific decisions
+## Hardening added after the first port
 
-- loop control files live under `.git/autoresearch/`
-- adapters are explicit modules
-- classification is driver-owned instead of model-owned
-- baseline runs are automatic when a segment has no experiments yet
+- strict secondary metric contract validation
+- richer failure reasons stored in JSONL
+- repair command for malformed JSONL logs
+- runtime metadata under `.git/autoresearch/runtime.json`
+- lock metadata under `.git/autoresearch/loop.lock`
+- adapter retry on invalid structured output
+- richer adapter prompts and harness-specific extra args

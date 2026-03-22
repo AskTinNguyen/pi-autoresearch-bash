@@ -8,7 +8,10 @@ ar_adapter_generic() {
   local prompt_file="$1"
   local result_file="$2"
   local cmd="${AUTORESEARCH_GENERIC_ADAPTER_CMD:-}"
-  [[ -n "$cmd" ]] || ar_die "Set AUTORESEARCH_GENERIC_ADAPTER_CMD for the generic adapter"
+  [[ -n "$cmd" ]] || {
+    AR_ADAPTER_ERROR="set AUTORESEARCH_GENERIC_ADAPTER_CMD for the generic adapter"
+    return 1
+  }
 
   local stdout_file stderr_file
   stdout_file="$(ar_temp_file)"
@@ -18,12 +21,15 @@ ar_adapter_generic() {
       cd "$AR_WORK_DIR"
       bash -lc "$cmd" < "$prompt_file" > "$stdout_file" 2> "$stderr_file"
     ); then
-    ar_die "generic adapter failed: $(<"$stderr_file")"
+    AR_ADAPTER_ERROR="generic adapter failed: $(<"$stderr_file")"
+    return 1
   fi
 
   if [[ ! -s "$stdout_file" ]]; then
-    ar_die "generic adapter produced no output"
+    AR_ADAPTER_ERROR="generic adapter produced no output"
+    return 1
   fi
 
   cp "$stdout_file" "$result_file"
+  return 0
 }

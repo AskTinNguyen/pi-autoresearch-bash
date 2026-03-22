@@ -12,13 +12,17 @@ ar_adapter_codex_cli() {
   ar_require_cmd codex
 
   local model_args=()
+  local extra_args=()
   if [[ -n "${AUTORESEARCH_CODEX_MODEL:-}" ]]; then
     model_args+=(--model "$AUTORESEARCH_CODEX_MODEL")
   fi
+  if [[ -n "${AUTORESEARCH_CODEX_EXTRA_ARGS:-}" ]]; then
+    # shellcheck disable=SC2206
+    extra_args=( ${AUTORESEARCH_CODEX_EXTRA_ARGS} )
+  fi
 
-  local output_file
+  local output_file stderr_file
   output_file="$(ar_temp_file)"
-  local stderr_file
   stderr_file="$(ar_temp_file)"
 
   if ! (
@@ -29,14 +33,18 @@ ar_adapter_codex_cli() {
         --output-last-message "$output_file" \
         -C "$AR_WORK_DIR" \
         "${model_args[@]}" \
+        "${extra_args[@]}" \
         - < "$prompt_file" 2>"$stderr_file"
     ); then
-    ar_die "codex adapter failed: $(<"$stderr_file")"
+    AR_ADAPTER_ERROR="codex adapter failed: $(<"$stderr_file")"
+    return 1
   fi
 
   if [[ ! -s "$output_file" ]]; then
-    ar_die "codex adapter did not write structured output"
+    AR_ADAPTER_ERROR="codex adapter did not write structured output"
+    return 1
   fi
 
   cp "$output_file" "$result_file"
+  return 0
 }

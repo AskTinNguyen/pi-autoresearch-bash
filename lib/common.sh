@@ -103,3 +103,12 @@ ar_bool() {
 ar_temp_file() {
   mktemp "${TMPDIR:-/tmp}/autoresearch.XXXXXX"
 }
+
+ar_hostname() {
+  hostname 2>/dev/null || printf 'unknown-host'
+}
+
+ar_process_command() {
+  local pid="$1"
+  ps -p "$pid" -o command= 2>/dev/null | sed -e 's/^[[:space:]]*//' || true
+}

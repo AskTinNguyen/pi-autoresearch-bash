@@ -13,6 +13,7 @@ AR_RUN_TIMED_OUT=0
 AR_RUN_DURATION_SECONDS="0.000"
 AR_RUN_BENCHMARK_PASSED=0
 AR_RUN_CHECKS_PASS="null"
+AR_RUN_CHECKS_EXIT_CODE=""
 AR_RUN_CHECKS_TIMED_OUT=0
 AR_RUN_CHECKS_DURATION="0.000"
 AR_RUN_CHECKS_OUTPUT_FILE=""
@@ -27,6 +28,7 @@ ar_runner_reset() {
   AR_RUN_DURATION_SECONDS="0.000"
   AR_RUN_BENCHMARK_PASSED=0
   AR_RUN_CHECKS_PASS="null"
+  AR_RUN_CHECKS_EXIT_CODE=""
   AR_RUN_CHECKS_TIMED_OUT=0
   AR_RUN_CHECKS_DURATION="0.000"
   AR_RUN_CHECKS_OUTPUT_FILE=""
@@ -116,12 +118,11 @@ ar_runner_run_benchmark() {
     AR_RUN_CHECKS_OUTPUT_FILE="$(ar_temp_file)"
     local checks_result
     checks_result="$(ar_runner_exec_command "$AR_CHECKS_PATH" "$checks_timeout_seconds" "$AR_WORK_DIR" "$AR_RUN_CHECKS_OUTPUT_FILE")"
-    local checks_exit_code
-    checks_exit_code="$(sed -n '1p' <<<"$checks_result")"
+    AR_RUN_CHECKS_EXIT_CODE="$(sed -n '1p' <<<"$checks_result")"
     AR_RUN_CHECKS_TIMED_OUT="$(sed -n '2p' <<<"$checks_result")"
     AR_RUN_CHECKS_DURATION="$(sed -n '3p' <<<"$checks_result")"
     AR_RUN_CHECKS_TAIL="$(ar_runner_tail_file "$AR_RUN_CHECKS_OUTPUT_FILE" 80 || true)"
-    if [[ "$checks_exit_code" == "0" && "$AR_RUN_CHECKS_TIMED_OUT" == "0" ]]; then
+    if [[ "$AR_RUN_CHECKS_EXIT_CODE" == "0" && "$AR_RUN_CHECKS_TIMED_OUT" == "0" ]]; then
       AR_RUN_CHECKS_PASS="true"
     else
       AR_RUN_CHECKS_PASS="false"

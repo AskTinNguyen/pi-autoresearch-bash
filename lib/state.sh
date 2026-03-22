@@ -13,6 +13,15 @@ declare -ga AR_STATE_RUN_DESCRIPTIONS=()
 declare -ga AR_STATE_RUN_SEGMENTS=()
 declare -ga AR_STATE_RUN_TIMESTAMPS=()
 declare -ga AR_STATE_RUN_SECONDARY_JSON=()
+declare -ga AR_STATE_RUN_ADAPTERS=()
+declare -ga AR_STATE_RUN_FAILURE_REASONS=()
+declare -ga AR_STATE_RUN_CONFIDENCE=()
+declare -ga AR_STATE_RUN_WALLCLOCK=()
+declare -ga AR_STATE_RUN_BENCHMARK_EXIT_CODES=()
+declare -ga AR_STATE_RUN_BENCHMARK_TIMED_OUT=()
+declare -ga AR_STATE_RUN_CHECKS_PASS=()
+declare -ga AR_STATE_RUN_CHECKS_TIMED_OUT=()
+declare -ga AR_STATE_RUN_CHECKS_DURATION=()
 
 declare -ga AR_STATE_SECONDARY_NAMES=()
 declare -gA AR_STATE_SECONDARY_UNITS=()
@@ -36,6 +45,9 @@ declare -g AR_STATE_BEST_RUN=""
 declare -g AR_STATE_BEST_COMMIT=""
 declare -g AR_STATE_CONFIDENCE="null"
 declare -g AR_STATE_MAX_ITERATIONS=""
+declare -g AR_STATE_JSONL_ERROR_LINE=0
+declare -g AR_STATE_JSONL_ERROR_TEXT=""
+declare -g AR_STATE_METRIC_VALIDATION_ERROR=""
 
 ar_state_reset() {
   AR_STATE_RUN_COMMITS=()
@@ -45,6 +57,15 @@ ar_state_reset() {
   AR_STATE_RUN_SEGMENTS=()
   AR_STATE_RUN_TIMESTAMPS=()
   AR_STATE_RUN_SECONDARY_JSON=()
+  AR_STATE_RUN_ADAPTERS=()
+  AR_STATE_RUN_FAILURE_REASONS=()
+  AR_STATE_RUN_CONFIDENCE=()
+  AR_STATE_RUN_WALLCLOCK=()
+  AR_STATE_RUN_BENCHMARK_EXIT_CODES=()
+  AR_STATE_RUN_BENCHMARK_TIMED_OUT=()
+  AR_STATE_RUN_CHECKS_PASS=()
+  AR_STATE_RUN_CHECKS_TIMED_OUT=()
+  AR_STATE_RUN_CHECKS_DURATION=()
   AR_STATE_SECONDARY_NAMES=()
   AR_STATE_SECONDARY_UNITS=()
   AR_STATE_CURRENT_VALUES=()
@@ -66,6 +87,9 @@ ar_state_reset() {
   AR_STATE_BEST_COMMIT=""
   AR_STATE_CONFIDENCE="null"
   AR_STATE_MAX_ITERATIONS=""
+  AR_STATE_JSONL_ERROR_LINE=0
+  AR_STATE_JSONL_ERROR_TEXT=""
+  AR_STATE_METRIC_VALIDATION_ERROR=""
 }
 
 ar_state_register_secondary_from_json() {
@@ -89,20 +113,41 @@ ar_state_finalize_confidence() {
   fi
 }
 
+ar_state_find_first_malformed_line() {
+  local jsonl_path="$1"
+  AR_STATE_JSONL_ERROR_LINE=0
+  AR_STATE_JSONL_ERROR_TEXT=""
+  [[ -f "$jsonl_path" ]] || return 0
+
+  local line line_number=0
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    line_number=$((line_number + 1))
+    [[ -n "$line" ]] || continue
+    if ! jq -e . >/dev/null 2>&1 <<<"$line"; then
+      AR_STATE_JSONL_ERROR_LINE="$line_number"
+      AR_STATE_JSONL_ERROR_TEXT="$line"
+      return 1
+    fi
+  done < "$jsonl_path"
+  return 0
+}
+
 ar_state_replay() {
   ar_require_cmd jq
   ar_state_reset
   [[ -f "$AR_JSONL_PATH" ]] || return 0
 
-  local line type name metric_name metric_unit best_direction metric status description timestamp segment metrics_json commit value
+  if ! ar_state_find_first_malformed_line "$AR_JSONL_PATH"; then
+    ar_die "Malformed JSONL entry at line ${AR_STATE_JSONL_ERROR_LINE} in $AR_JSONL_PATH"
+  fi
+
+  local line type name metric_name metric_unit best_direction metric status description timestamp segment metrics_json commit
+  local adapter failure_reason confidence wall_clock_seconds benchmark_exit_code benchmark_timed_out checks_pass checks_timed_out checks_duration
   local saw_results=0
   segment=0
 
-  while IFS= read -r line; do
+  while IFS= read -r line || [[ -n "$line" ]]; do
     [[ -n "$line" ]] || continue
-    if ! jq -e . >/dev/null 2>&1 <<<"$line"; then
-      ar_die "Malformed JSONL entry in $AR_JSONL_PATH"
-    fi
 
     type="$(jq -r '.type // empty' <<<"$line")"
     if [[ "$type" == "config" ]]; then
@@ -147,6 +192,15 @@ ar_state_replay() {
     description="$(jq -r '.description // ""' <<<"$line")"
     timestamp="$(jq -r '.timestamp // 0' <<<"$line")"
     metrics_json="$(jq -c '.metrics // {}' <<<"$line")"
+    adapter="$(jq -r '.adapter // ""' <<<"$line")"
+    failure_reason="$(jq -r '.failureReason // ""' <<<"$line")"
+    confidence="$(jq -r 'if .confidence == null then "null" else (.confidence|tostring) end' <<<"$line")"
+    wall_clock_seconds="$(jq -r '.wallClockSeconds // ""' <<<"$line")"
+    benchmark_exit_code="$(jq -r '.benchmarkExitCode // ""' <<<"$line")"
+    benchmark_timed_out="$(jq -r '.benchmarkTimedOut // ""' <<<"$line")"
+    checks_pass="$(jq -r 'if .checksPass == null then "null" else (.checksPass|tostring) end' <<<"$line")"
+    checks_timed_out="$(jq -r '.checksTimedOut // ""' <<<"$line")"
+    checks_duration="$(jq -r '.checksDuration // ""' <<<"$line")"
 
     AR_STATE_RUN_COMMITS+=("$commit")
     AR_STATE_RUN_METRICS+=("$metric")
@@ -155,6 +209,15 @@ ar_state_replay() {
     AR_STATE_RUN_SEGMENTS+=("$segment")
     AR_STATE_RUN_TIMESTAMPS+=("$timestamp")
     AR_STATE_RUN_SECONDARY_JSON+=("$metrics_json")
+    AR_STATE_RUN_ADAPTERS+=("$adapter")
+    AR_STATE_RUN_FAILURE_REASONS+=("$failure_reason")
+    AR_STATE_RUN_CONFIDENCE+=("$confidence")
+    AR_STATE_RUN_WALLCLOCK+=("$wall_clock_seconds")
+    AR_STATE_RUN_BENCHMARK_EXIT_CODES+=("$benchmark_exit_code")
+    AR_STATE_RUN_BENCHMARK_TIMED_OUT+=("$benchmark_timed_out")
+    AR_STATE_RUN_CHECKS_PASS+=("$checks_pass")
+    AR_STATE_RUN_CHECKS_TIMED_OUT+=("$checks_timed_out")
+    AR_STATE_RUN_CHECKS_DURATION+=("$checks_duration")
 
     if [[ "$segment" -ne "$AR_STATE_CURRENT_SEGMENT" ]]; then
       continue
@@ -192,6 +255,52 @@ ar_state_replay() {
   ar_state_finalize_confidence
 }
 
+ar_state_validate_secondary_metrics() {
+  local metrics_json="$1"
+  local allow_new_metrics="${2:-0}"
+  AR_STATE_METRIC_VALIDATION_ERROR=""
+
+  local known_count="${#AR_STATE_SECONDARY_NAMES[@]}"
+  if [[ "$known_count" == "0" ]]; then
+    return 0
+  fi
+
+  declare -A provided=()
+  local name
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    provided["$name"]=1
+  done < <(jq -r 'keys[]' <<<"$metrics_json")
+
+  local missing=()
+  local new=()
+
+  for name in "${AR_STATE_SECONDARY_NAMES[@]}"; do
+    if [[ -z "${provided[$name]+x}" ]]; then
+      missing+=("$name")
+    fi
+  done
+
+  while IFS= read -r name; do
+    [[ -n "$name" ]] || continue
+    if [[ -z "${AR_STATE_SECONDARY_UNITS[$name]+x}" ]]; then
+      new+=("$name")
+    fi
+  done < <(jq -r 'keys[]' <<<"$metrics_json")
+
+  if (( ${#missing[@]} > 0 )); then
+    AR_STATE_METRIC_VALIDATION_ERROR="missing secondary metrics: $(ar_join_by ', ' "${missing[@]}")"
+    return 1
+  fi
+
+  if (( ${#new[@]} > 0 )) && [[ "$allow_new_metrics" != "1" ]]; then
+    AR_STATE_METRIC_VALIDATION_ERROR="unexpected new secondary metrics: $(ar_join_by ', ' "${new[@]}")"
+    return 1
+  fi
+
+  return 0
+}
+
 ar_state_append_config_header() {
   ar_require_cmd jq
   local name="$1"
@@ -227,6 +336,7 @@ ar_state_append_result() {
   local checks_pass="${14}"
   local checks_timed_out="${15}"
   local checks_duration="${16}"
+  local failure_reason="${17:-}"
 
   local run_number=$((AR_STATE_TOTAL_RUNS + 1))
   jq -nc \
@@ -248,6 +358,7 @@ ar_state_append_result() {
     --arg checksTimedOut "$checks_timed_out" \
     --argjson checksDuration "$checks_duration" \
     --arg confidence "$confidence" \
+    --arg failureReason "$failure_reason" \
     '{
       run: $run,
       commit: $commit,
@@ -258,15 +369,16 @@ ar_state_append_result() {
       timestamp: $timestamp,
       segment: $segment,
       adapter: $adapter,
-      hypothesis: ($hypothesis | select(length > 0)),
-      notes: ($notes | select(length > 0)),
+      hypothesis: (if $hypothesis == "" then null else $hypothesis end),
+      notes: (if $notes == "" then null else $notes end),
       wallClockSeconds: $wallClockSeconds,
       benchmarkExitCode: $benchmarkExitCode,
       benchmarkTimedOut: $benchmarkTimedOut,
       checksPass: (if $checksPass == "null" then null else ($checksPass == "true") end),
       checksTimedOut: ($checksTimedOut == "true"),
       checksDuration: $checksDuration,
-      confidence: (if $confidence == "null" then null else ($confidence|tonumber) end)
+      confidence: (if $confidence == "null" then null else ($confidence|tonumber) end),
+      failureReason: (if $failureReason == "" then null else $failureReason end)
     }' >> "$AR_JSONL_PATH"
   printf '\n' >> "$AR_JSONL_PATH"
 }

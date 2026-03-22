@@ -16,18 +16,23 @@ It removes Pi-specific UI and hooks and replaces them with a bash supervisor loo
 
 ## Status
 
-This is a working local port focused on the core engine:
+This is a working local port with the core engine plus parity-focused hardening:
 
 - `init`
 - `run`
 - `loop` / `resume`
 - `status`
+- `watch`
+- `repair`
 - `clear`
 - `stop`
 - `doctor`
 - Claude Code CLI adapter
 - Codex CLI adapter
 - generic adapter hook
+- strict secondary-metric contract checking
+- adapter retry on invalid structured output
+- richer runtime / lock metadata under `.git/autoresearch/`
 
 ## Requirements
 
@@ -49,7 +54,7 @@ lib/state.sh               # JSONL replay and state reconstruction
 lib/runner.sh              # benchmark/checks execution
 lib/git.sh                 # commit/revert logic
 lib/metrics.sh             # METRIC parsing + confidence math
-lib/adapter.sh             # adapter dispatch + prompt construction
+lib/adapter.sh             # adapter dispatch + prompt construction + retries
 lib/adapters/*.sh          # Claude/Codex/generic adapters
 templates/*.tpl            # bootstrap templates for new sessions
 docs/*.md                  # porting notes + file format
@@ -81,6 +86,7 @@ Then customize `autoresearch.sh` so it prints at least one metric line:
 
 ```text
 METRIC total_ms=1234
+METRIC compile_ms=410
 ```
 
 Run the loop:
@@ -91,10 +97,24 @@ Run the loop:
 /Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch loop --adapter codex-cli
 ```
 
+Allow a run to add new secondary metrics intentionally:
+
+```bash
+/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch run --adapter codex-cli --force-new-metrics
+```
+
 Check status:
 
 ```bash
 /Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch status
+/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch status --json
+/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch watch --seconds 2
+```
+
+Repair a malformed JSONL log:
+
+```bash
+/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch repair
 ```
 
 Stop the loop from another terminal:
@@ -113,6 +133,7 @@ The bash driver owns:
 - JSONL logging
 - keep/discard classification
 - git commit / revert
+- strict metric contract validation
 
 The adapter owns:
 
@@ -123,6 +144,8 @@ The adapter owns:
   - `hypothesis`
   - optional `notes`
   - optional `ideas[]`
+
+If an adapter returns invalid JSON or violates schema, the driver retries it automatically with a stricter correction prompt.
 
 ### Claude Code CLI
 
@@ -136,6 +159,8 @@ Optional env:
 
 - `AUTORESEARCH_CLAUDE_MODEL`
 - `AUTORESEARCH_CLAUDE_PERMISSION_MODE`
+- `AUTORESEARCH_CLAUDE_EXTRA_ARGS`
+- `AUTORESEARCH_ADAPTER_ATTEMPTS`
 
 ### Codex CLI
 
@@ -148,6 +173,8 @@ Default command shape:
 Optional env:
 
 - `AUTORESEARCH_CODEX_MODEL`
+- `AUTORESEARCH_CODEX_EXTRA_ARGS`
+- `AUTORESEARCH_ADAPTER_ATTEMPTS`
 
 ### Generic adapter
 
@@ -176,6 +203,15 @@ Append-only source of truth for session state.
 ### `autoresearch.ideas.md`
 Deferred opportunities discovered during the loop.
 
+### `.git/autoresearch/loop.lock`
+Protects against two loops running at once.
+
+### `.git/autoresearch/runtime.json`
+Current phase snapshot for `status` / `watch`.
+
+### `.git/autoresearch/loop.stop`
+Safe stop signal consumed at the next loop boundary.
+
 ## Command summary
 
 ```bash
@@ -184,6 +220,9 @@ autoresearch run --adapter claude-code
 autoresearch loop --adapter codex-cli
 autoresearch resume --adapter claude-code
 autoresearch status
+autoresearch status --json
+autoresearch watch
+autoresearch repair
 autoresearch doctor --adapter claude-code
 autoresearch stop
 autoresearch clear
@@ -196,13 +235,14 @@ autoresearch clear
 - `discard`, `crash`, and `checks_failed` revert repo changes while preserving autoresearch files.
 - Control files live under `.git/autoresearch/` so `git clean -fd` does not destroy the running loop.
 - Confidence score is computed from the current segment using median absolute deviation, mirroring the Pi implementation.
+- Existing secondary metrics become part of the benchmark contract. Missing them becomes a fatal infrastructure error. New ones require `--force-new-metrics`.
+- Broken JSONL logs can be repaired by truncating from the first malformed line onward while preserving a timestamped backup.
 
-## Limitations / next work
+## Remaining gaps vs Pi
 
 - no Pi-style live widget or fullscreen dashboard
-- no JSONL repair command yet
-- adapter prompts may need tuning per harness and model
-- current status view is text-only
+- no hook-driven auto-resume after a harness exits unexpectedly
+- no backward-compatible replay from Pi session history
 
 ## License
 
