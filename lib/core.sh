@@ -885,7 +885,9 @@ ar_run_command() {
 
   ar_load_paths "$project_dir"
   local exit_code=0
-  if ! ar_run_iteration "$adapter" "$AR_ALLOW_NEW_SECONDARY_METRICS"; then
+  if ar_run_iteration "$adapter" "$AR_ALLOW_NEW_SECONDARY_METRICS"; then
+    exit_code=0
+  else
     exit_code=$?
   fi
   ar_runtime_clear
@@ -915,6 +917,7 @@ ar_loop_command() {
   rm -f "$AR_STOP_PATH"
 
   local count=0
+  local exit_code=0
   while true; do
     if ar_should_stop_loop; then
       ar_warn "Stop file detected. Ending loop."
@@ -927,13 +930,16 @@ ar_loop_command() {
       break
     fi
 
-    if ! ar_run_iteration "$adapter" "$allow_new_metrics"; then
+    if ar_run_iteration "$adapter" "$allow_new_metrics"; then
+      count=$((count + 1))
+    else
+      exit_code=$?
       ar_warn "Loop stopped after an unsuccessful iteration."
       break
     fi
-
-    count=$((count + 1))
   done
+
+  return "$exit_code"
 }
 
 ar_clear_command() {

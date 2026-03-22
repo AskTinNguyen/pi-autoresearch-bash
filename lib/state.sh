@@ -260,11 +260,6 @@ ar_state_validate_secondary_metrics() {
   local allow_new_metrics="${2:-0}"
   AR_STATE_METRIC_VALIDATION_ERROR=""
 
-  local known_count="${#AR_STATE_SECONDARY_NAMES[@]}"
-  if [[ "$known_count" == "0" ]]; then
-    return 0
-  fi
-
   declare -A provided=()
   local name
   while IFS= read -r name; do

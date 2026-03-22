@@ -44,6 +44,16 @@ This is a working local port with the core engine plus parity-focused hardening:
   - `codex`
   - or `AUTORESEARCH_GENERIC_ADAPTER_CMD`
 
+## Testing
+
+Run the automated bash suite from the repo root:
+
+```bash
+bash tests/run-all.sh
+```
+
+The suite uses the generic adapter fixture and disposable git repos under `/tmp`, so it stays deterministic and does not require Claude CLI or Codex CLI.
+
 ## Repo structure
 
 ```text

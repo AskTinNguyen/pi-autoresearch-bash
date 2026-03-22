@@ -69,15 +69,17 @@ ar_runner_exec_command() {
   (
     sleep "$timeout_seconds"
     if kill -0 "$pid" >/dev/null 2>&1; then
+      printf '1' >"$output_file.timeout"
       kill -TERM "-$pid" >/dev/null 2>&1 || kill -TERM "$pid" >/dev/null 2>&1 || true
       sleep 2
       kill -KILL "-$pid" >/dev/null 2>&1 || kill -KILL "$pid" >/dev/null 2>&1 || true
-      printf '1' >"$output_file.timeout"
     fi
   ) >/dev/null 2>&1 &
   watchdog=$!
 
-  if ! wait "$pid"; then
+  if wait "$pid"; then
+    status=0
+  else
     status=$?
   fi
   kill "$watchdog" >/dev/null 2>&1 || true
