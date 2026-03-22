@@ -4,6 +4,8 @@ set -euo pipefail
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$TESTS_DIR/.." && pwd)"
 AUTORESEARCH_BIN="$REPO_ROOT/bin/autoresearch"
+INSTALL_SCRIPT="$REPO_ROOT/install.sh"
+UNINSTALL_SCRIPT="$REPO_ROOT/uninstall.sh"
 GENERIC_ADAPTER_FIXTURE="$TESTS_DIR/fixtures/generic-adapter.sh"
 
 declare -a AR_TEST_TMP_DIRS=()

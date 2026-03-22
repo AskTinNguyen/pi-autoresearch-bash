@@ -7,7 +7,7 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/common.sh"
 ar_adapter_generic() {
   local prompt_file="$1"
   local result_file="$2"
-  local cmd="${AUTORESEARCH_GENERIC_ADAPTER_CMD:-}"
+  local cmd="${AUTORESEARCH_GENERIC_ADAPTER_CMD:-${AR_GENERIC_ADAPTER_CMD_CONFIG:-}}"
   [[ -n "$cmd" ]] || {
     AR_ADAPTER_ERROR="set AUTORESEARCH_GENERIC_ADAPTER_CMD for the generic adapter"
     return 1

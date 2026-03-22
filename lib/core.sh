@@ -27,6 +27,7 @@ ar_usage() {
 Usage: autoresearch <command> [options]
 
 Commands:
+  setup     Guided bootstrap for a repo plus recommended next steps
   init      Bootstrap autoresearch files and append a config header
   run       Run one autoresearch iteration (or baseline if none exists)
   loop      Run iterations until interrupted, stopped, or maxIterations reached
@@ -43,6 +44,11 @@ Common options:
   --force-new-metrics          Allow a run to introduce new secondary metrics for this iteration
 
 Examples:
+  autoresearch setup \
+    --name "Optimize test runtime" \
+    --metric-name total_ms \
+    --benchmark-command 'pnpm test:perf'
+
   autoresearch init \
     --name "Optimize test runtime" \
     --objective "Reduce end-to-end test wall time" \
@@ -199,6 +205,190 @@ ar_count_ideas() {
   awk 'BEGIN { count = 0 } /^[[:space:]]*-/ { count++ } END { print count }' "$AR_IDEAS_PATH"
 }
 
+ar_cli_command() {
+  local installed
+  installed="$(command -v autoresearch 2>/dev/null || true)"
+  if [[ -n "$installed" ]]; then
+    printf 'autoresearch\n'
+  else
+    printf '%s/bin/autoresearch\n' "$AR_TOOL_ROOT"
+  fi
+}
+
+ar_default_adapter() {
+  if [[ -n "${AUTORESEARCH_ADAPTER:-}" ]]; then
+    printf '%s\n' "$AUTORESEARCH_ADAPTER"
+  elif [[ -n "$AR_DEFAULT_ADAPTER" ]]; then
+    printf '%s\n' "$AR_DEFAULT_ADAPTER"
+  elif [[ -n "${AUTORESEARCH_GENERIC_ADAPTER_CMD:-}" || -n "$AR_GENERIC_ADAPTER_CMD_CONFIG" ]]; then
+    printf 'generic\n'
+  elif command -v codex >/dev/null 2>&1; then
+    printf 'codex-cli\n'
+  elif command -v claude >/dev/null 2>&1; then
+    printf 'claude-code\n'
+  else
+    printf 'generic\n'
+  fi
+}
+
+ar_prompt_with_default() {
+  local label="$1"
+  local default_value="${2:-}"
+  local response=""
+
+  if [[ -n "$default_value" ]]; then
+    printf '%s [%s]: ' "$label" "$default_value" >&2
+  else
+    printf '%s: ' "$label" >&2
+  fi
+  IFS= read -r response
+  if [[ -n "$response" ]]; then
+    printf '%s\n' "$response"
+  else
+    printf '%s\n' "$default_value"
+  fi
+}
+
+ar_setup_write_generic_adapter_stub() {
+  local force="${1:-0}"
+  if [[ -f "$AR_ADAPTER_STUB_PATH" && "$force" != "1" ]]; then
+    return 0
+  fi
+
+  ar_write_file_from_template \
+    "$AR_TOOL_ROOT/templates/autoresearch.adapter.sh.tpl" \
+    "$AR_ADAPTER_STUB_PATH"
+  chmod +x "$AR_ADAPTER_STUB_PATH"
+}
+
+ar_setup_print_next_steps() {
+  local adapter="$1"
+  local cli_cmd
+  cli_cmd="$(ar_cli_command)"
+
+  ar_info "Setup complete."
+  case "$adapter" in
+    generic)
+      ar_info "Next steps:"
+      printf '  1. Review %s and replace the stub with your real agent command.\n' "$AR_ADAPTER_STUB_PATH"
+      printf '  2. Run %s run --project-dir %s\n' "$cli_cmd" "$AR_SESSION_DIR"
+      printf '  3. When ready, run %s loop --project-dir %s\n' "$cli_cmd" "$AR_SESSION_DIR"
+      printf '  4. Check progress with %s status --project-dir %s --json\n' "$cli_cmd" "$AR_SESSION_DIR"
+      ;;
+    *)
+      ar_info "Next steps:"
+      printf '  1. Run %s run --project-dir %s --adapter %s\n' "$cli_cmd" "$AR_SESSION_DIR" "$adapter"
+      printf '  2. Then run %s loop --project-dir %s --adapter %s\n' "$cli_cmd" "$AR_SESSION_DIR" "$adapter"
+      printf '  3. Check progress with %s status --project-dir %s --json\n' "$cli_cmd" "$AR_SESSION_DIR"
+      ;;
+  esac
+}
+
+ar_setup_command() {
+  local project_dir="$PWD"
+  local name=""
+  local objective=""
+  local metric_name=""
+  local metric_unit=""
+  local direction="lower"
+  local benchmark_command=""
+  local checks_command=""
+  local files_in_scope='- Add paths here.'
+  local off_limits='- None yet.'
+  local constraints='- Keep the benchmark honest.'
+  local working_dir=""
+  local max_iterations=""
+  local force=0
+  local adapter=""
+
+  while (( "$#" )); do
+    case "$1" in
+      --project-dir) project_dir="$2"; shift 2 ;;
+      --name) name="$2"; shift 2 ;;
+      --objective) objective="$2"; shift 2 ;;
+      --metric-name) metric_name="$2"; shift 2 ;;
+      --metric-unit) metric_unit="$2"; shift 2 ;;
+      --direction) direction="$2"; shift 2 ;;
+      --benchmark-command) benchmark_command="$2"; shift 2 ;;
+      --checks-command) checks_command="$2"; shift 2 ;;
+      --files-in-scope) files_in_scope="$2"; shift 2 ;;
+      --off-limits) off_limits="$2"; shift 2 ;;
+      --constraints) constraints="$2"; shift 2 ;;
+      --working-dir) working_dir="$2"; shift 2 ;;
+      --max-iterations) max_iterations="$2"; shift 2 ;;
+      --adapter) adapter="$2"; shift 2 ;;
+      --force) force=1; shift ;;
+      -h|--help) ar_usage; return 0 ;;
+      *) ar_die "Unknown setup option: $1" ;;
+    esac
+  done
+
+  ar_load_paths "$project_dir"
+
+  local repo_name
+  repo_name="$(basename "$AR_SESSION_DIR")"
+  if [[ -t 0 ]]; then
+    [[ -n "$name" ]] || name="$(ar_prompt_with_default "Research session name" "Optimize $repo_name")"
+    [[ -n "$objective" ]] || objective="$(ar_prompt_with_default "Objective" "$name")"
+    [[ -n "$metric_name" ]] || metric_name="$(ar_prompt_with_default "Primary metric name" "total_ms")"
+    [[ -n "$metric_unit" ]] || metric_unit="$(ar_prompt_with_default "Primary metric unit" "ms")"
+    [[ -n "$direction" ]] || direction="$(ar_prompt_with_default "Metric direction (lower|higher)" "lower")"
+    [[ -n "$benchmark_command" ]] || benchmark_command="$(ar_prompt_with_default "Benchmark command" "")"
+    if [[ -z "$adapter" ]]; then
+      adapter="$(ar_prompt_with_default "Adapter (generic|codex-cli|claude-code)" "$(ar_default_adapter)")"
+    fi
+  fi
+
+  [[ -n "$name" ]] || ar_die "setup requires --name in non-interactive mode"
+  [[ -n "$metric_name" ]] || ar_die "setup requires --metric-name in non-interactive mode"
+  [[ -n "$benchmark_command" ]] || ar_die "setup requires --benchmark-command in non-interactive mode"
+  [[ -n "$objective" ]] || objective="$name"
+  [[ -n "$adapter" ]] || adapter="$(ar_default_adapter)"
+  case "$adapter" in
+    generic|codex-cli|claude-code) ;;
+    *) ar_die "setup --adapter must be one of: generic, codex-cli, claude-code" ;;
+  esac
+
+  local -a init_args=(
+    --project-dir "$project_dir"
+    --name "$name"
+    --objective "$objective"
+    --metric-name "$metric_name"
+    --metric-unit "$metric_unit"
+    --direction "$direction"
+    --benchmark-command "$benchmark_command"
+    --files-in-scope "$files_in_scope"
+    --off-limits "$off_limits"
+    --constraints "$constraints"
+  )
+  if [[ -n "$checks_command" ]]; then
+    init_args+=(--checks-command "$checks_command")
+  fi
+  if [[ -n "$working_dir" ]]; then
+    init_args+=(--working-dir "$working_dir")
+  fi
+  if [[ -n "$max_iterations" ]]; then
+    init_args+=(--max-iterations "$max_iterations")
+  fi
+  if [[ "$force" == "1" ]]; then
+    init_args+=(--force)
+  fi
+
+  ar_init_command "${init_args[@]}"
+
+  ar_load_paths "$project_dir"
+
+  local generic_adapter_command=""
+  if [[ "$adapter" == "generic" ]]; then
+    ar_setup_write_generic_adapter_stub "$force"
+    generic_adapter_command="./$(basename "$AR_ADAPTER_STUB_PATH")"
+  fi
+
+  ar_write_config "$working_dir" "$max_iterations" "$adapter" "$generic_adapter_command"
+  ar_load_paths "$project_dir"
+  ar_setup_print_next_steps "$adapter"
+}
+
 ar_init_command() {
   local project_dir="$PWD"
   local name=""
@@ -302,7 +492,9 @@ ar_init_command() {
   if [[ -f "$AR_CONFIG_PATH" ]]; then
     printf '  - %s\n' "$AR_CONFIG_PATH"
   fi
-  ar_info "Next step: run 'autoresearch loop --adapter claude-code' or 'autoresearch run --adapter codex-cli' from the target repo."
+  local cli_cmd
+  cli_cmd="$(ar_cli_command)"
+  ar_info "Next step: run '$cli_cmd setup --project-dir $AR_SESSION_DIR --adapter generic' or '$cli_cmd loop --project-dir $AR_SESSION_DIR --adapter codex-cli'."
 }
 
 ar_should_stop_loop() {
@@ -866,7 +1058,7 @@ ar_repair_command() {
 
 ar_run_command() {
   local project_dir="$PWD"
-  local adapter="${AUTORESEARCH_ADAPTER:-claude-code}"
+  local adapter=""
   local parsed=()
   while (( "$#" )); do
     case "$1" in
@@ -884,6 +1076,7 @@ ar_run_command() {
   fi
 
   ar_load_paths "$project_dir"
+  [[ -n "$adapter" ]] || adapter="$(ar_default_adapter)"
   local exit_code=0
   if ar_run_iteration "$adapter" "$AR_ALLOW_NEW_SECONDARY_METRICS"; then
     exit_code=0
@@ -896,7 +1089,7 @@ ar_run_command() {
 
 ar_loop_command() {
   local project_dir="$PWD"
-  local adapter="${AUTORESEARCH_ADAPTER:-claude-code}"
+  local adapter=""
   local iterations=""
   local allow_new_metrics=0
 
@@ -912,6 +1105,7 @@ ar_loop_command() {
   done
 
   ar_load_paths "$project_dir"
+  [[ -n "$adapter" ]] || adapter="$(ar_default_adapter)"
   ar_lock_acquire
   ar_require_session_files
   rm -f "$AR_STOP_PATH"
@@ -1040,6 +1234,7 @@ ar_main() {
   shift || true
 
   case "$command" in
+    setup) ar_setup_command "$@" ;;
     init) ar_init_command "$@" ;;
     run) ar_run_command "$@" ;;
     loop|resume) ar_loop_command "$@" ;;

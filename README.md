@@ -42,7 +42,23 @@ This is a working local port with the core engine plus parity-focused hardening:
 - one adapter CLI:
   - `claude`
   - `codex`
-  - or `AUTORESEARCH_GENERIC_ADAPTER_CMD`
+  - or the generated `autoresearch.adapter.sh` stub / `AUTORESEARCH_GENERIC_ADAPTER_CMD`
+
+## Install
+
+From a checkout of this repo:
+
+```bash
+./install.sh
+```
+
+That installs the tool into `~/.local/share/pi-autoresearch-bash` and creates an `autoresearch` shim in `~/.local/bin`.
+
+If `~/.local/bin` is not already on your `PATH`, add it first:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+```
 
 ## Testing
 
@@ -57,6 +73,8 @@ The suite uses the generic adapter fixture and disposable git repos under `/tmp`
 ## Repo structure
 
 ```text
+install.sh                 # local installer that writes the autoresearch shim
+uninstall.sh               # removes the install dir + shim
 bin/autoresearch           # main CLI
 lib/core.sh                # command router + loop supervisor
 lib/config.sh              # path/config resolution
@@ -72,25 +90,28 @@ docs/*.md                  # porting notes + file format
 
 ## Quick start
 
-From the target project you want to optimize:
+Install the tool once, then from the target project you want to optimize:
 
 ```bash
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch init \
+autoresearch setup \
   --name "Optimize test runtime" \
   --objective "Reduce end-to-end test runtime without changing coverage" \
   --metric-name total_ms \
   --metric-unit ms \
   --direction lower \
-  --benchmark-command 'pnpm test:perf'
+  --benchmark-command 'pnpm test:perf' \
+  --adapter generic
 ```
 
-That creates:
+That creates and configures:
 
 - `autoresearch.md`
 - `autoresearch.sh`
 - `autoresearch.jsonl`
 - `autoresearch.ideas.md`
 - `autoresearch.checks.sh` if `--checks-command` is provided
+- `autoresearch.adapter.sh` when `--adapter generic` is used
+- `autoresearch.config.json` with the default adapter for the repo
 
 Then customize `autoresearch.sh` so it prints at least one metric line:
 
@@ -99,38 +120,47 @@ METRIC total_ms=1234
 METRIC compile_ms=410
 ```
 
+If you used `--adapter generic`, replace `autoresearch.adapter.sh` with a real agent command.
+The generated stub already returns valid structured JSON, so you can start the loop immediately and wire the real agent later.
+
+Run one iteration:
+
+```bash
+autoresearch run
+```
+
 Run the loop:
 
 ```bash
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch loop --adapter claude-code
-# or
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch loop --adapter codex-cli
-```
-
-Allow a run to add new secondary metrics intentionally:
-
-```bash
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch run --adapter codex-cli --force-new-metrics
+autoresearch loop
 ```
 
 Check status:
 
 ```bash
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch status
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch status --json
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch watch --seconds 2
+autoresearch status
+autoresearch status --json
+autoresearch watch --seconds 2
+```
+
+Override the configured adapter explicitly if you want:
+
+```bash
+autoresearch loop --adapter claude-code
+autoresearch loop --adapter codex-cli
+autoresearch run --adapter generic --force-new-metrics
 ```
 
 Repair a malformed JSONL log:
 
 ```bash
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch repair
+autoresearch repair
 ```
 
 Stop the loop from another terminal:
 
 ```bash
-/Users/tinnguyen/pi-autoresearch-bash/bin/autoresearch stop
+autoresearch stop
 ```
 
 ## Adapter behavior
@@ -195,6 +225,7 @@ export AUTORESEARCH_GENERIC_ADAPTER_CMD='my-agent-cli --json'
 ```
 
 The command receives the prompt on stdin and must print the final JSON object to stdout.
+`autoresearch setup --adapter generic` also writes `autoresearch.adapter.sh` and stores it in `autoresearch.config.json` so `autoresearch run` and `autoresearch loop` work immediately without extra flags.
 
 ## File protocol
 
@@ -225,10 +256,11 @@ Safe stop signal consumed at the next loop boundary.
 ## Command summary
 
 ```bash
+autoresearch setup
 autoresearch init
-autoresearch run --adapter claude-code
-autoresearch loop --adapter codex-cli
-autoresearch resume --adapter claude-code
+autoresearch run
+autoresearch loop
+autoresearch resume
 autoresearch status
 autoresearch status --json
 autoresearch watch

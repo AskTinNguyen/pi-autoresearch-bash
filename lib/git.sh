@@ -44,7 +44,7 @@ Result: $result_json"
 ar_git_revert_non_keep() {
   local protected=()
   local path
-  for path in "$AR_JSONL_PATH" "$AR_MD_PATH" "$AR_IDEAS_PATH" "$AR_SH_PATH" "$AR_CHECKS_PATH" "$AR_CONFIG_PATH"; do
+  for path in "$AR_JSONL_PATH" "$AR_MD_PATH" "$AR_IDEAS_PATH" "$AR_SH_PATH" "$AR_CHECKS_PATH" "$AR_ADAPTER_STUB_PATH" "$AR_CONFIG_PATH"; do
     [[ -e "$path" ]] && protected+=("$path")
   done
 
