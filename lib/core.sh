@@ -29,13 +29,18 @@ Usage: autoresearch <command> [options]
 Commands:
   setup     Guided bootstrap for a repo plus recommended next steps
   init      Bootstrap autoresearch files and append a config header
+  init-experiment  Initialize a Codex-managed experiment session
   run       Run one autoresearch iteration (or baseline if none exists)
+  run-experiment   Run benchmark/checks on the current worktree and persist the result for logging
+  log-experiment   Classify and record the most recent run-experiment result
   loop      Run iterations until interrupted, stopped, or maxIterations reached
   resume    Alias for loop
   status    Show current session summary and recent runs
+  status-experiment  Show status focused on Codex-managed experiment flow
   watch     Refresh status repeatedly like a lightweight dashboard
   repair    Repair a malformed autoresearch.jsonl by truncating from the first bad line
   clear     Delete autoresearch.jsonl and reset runtime control files
+  clear-experiment  Delete autoresearch state plus any pending run result
   stop      Ask a running loop to stop at the next safe boundary
   doctor    Validate dependencies, scripts, and adapter availability
 
@@ -59,6 +64,8 @@ Examples:
 
   autoresearch loop --adapter claude-code
   autoresearch run --adapter codex-cli --force-new-metrics
+  autoresearch run-experiment --json
+  autoresearch log-experiment --description "memoize parser"
   autoresearch status --json
   autoresearch watch --seconds 2
   autoresearch repair
@@ -203,6 +210,89 @@ ar_count_ideas() {
     return 0
   fi
   awk 'BEGIN { count = 0 } /^[[:space:]]*-/ { count++ } END { print count }' "$AR_IDEAS_PATH"
+}
+
+ar_pending_run_clear() {
+  rm -f "$AR_PENDING_RUN_PATH"
+}
+
+ar_pending_run_write() {
+  local metric="$1"
+  local metrics_json="$2"
+  local metric_present="${3:-0}"
+
+  jq -nc \
+    --arg metricName "$AR_STATE_METRIC_NAME" \
+    --arg metricUnit "$AR_STATE_METRIC_UNIT" \
+    --arg direction "$AR_STATE_DIRECTION" \
+    --argjson metric "$metric" \
+    --argjson metricPresent "$metric_present" \
+    --argjson metrics "$metrics_json" \
+    --argjson benchmarkExitCode "$AR_RUN_EXIT_CODE" \
+    --argjson benchmarkTimedOut "$AR_RUN_TIMED_OUT" \
+    --argjson benchmarkPassed "$AR_RUN_BENCHMARK_PASSED" \
+    --argjson wallClockSeconds "$AR_RUN_DURATION_SECONDS" \
+    --arg benchmarkOutputTail "$AR_RUN_OUTPUT_TAIL" \
+    --argjson checksPass "$( [[ "$AR_RUN_CHECKS_PASS" == "null" ]] && printf 'null' || printf '%s' "$AR_RUN_CHECKS_PASS" )" \
+    --argjson checksTimedOut "$AR_RUN_CHECKS_TIMED_OUT" \
+    --argjson checksDuration "$AR_RUN_CHECKS_DURATION" \
+    --arg checksOutputTail "$AR_RUN_CHECKS_TAIL" \
+    --argjson createdAt "$(date +%s)" \
+    '{
+      metricName: $metricName,
+      metricUnit: $metricUnit,
+      direction: $direction,
+      metric: (if $metricPresent == 1 then $metric else null end),
+      metrics: $metrics,
+      benchmarkExitCode: $benchmarkExitCode,
+      benchmarkTimedOut: ($benchmarkTimedOut == 1),
+      benchmarkPassed: ($benchmarkPassed == 1),
+      wallClockSeconds: $wallClockSeconds,
+      benchmarkOutputTail: (if $benchmarkOutputTail == "" then null else $benchmarkOutputTail end),
+      checksPass: $checksPass,
+      checksTimedOut: ($checksTimedOut == 1),
+      checksDuration: $checksDuration,
+      checksOutputTail: (if $checksOutputTail == "" then null else $checksOutputTail end),
+      createdAt: $createdAt
+    }' > "$AR_PENDING_RUN_PATH"
+}
+
+ar_pending_run_json() {
+  if [[ -f "$AR_PENDING_RUN_PATH" ]]; then
+    cat "$AR_PENDING_RUN_PATH"
+  else
+    printf 'null\n'
+  fi
+}
+
+ar_pending_run_hydrate_runner_state() {
+  local pending_json="$1"
+
+  ar_metric_reset
+  AR_RUN_EXIT_CODE="$(jq -r '.benchmarkExitCode' <<<"$pending_json")"
+  AR_RUN_TIMED_OUT="$(jq -r 'if .benchmarkTimedOut then 1 else 0 end' <<<"$pending_json")"
+  AR_RUN_BENCHMARK_PASSED="$(jq -r 'if .benchmarkPassed then 1 else 0 end' <<<"$pending_json")"
+  AR_RUN_DURATION_SECONDS="$(jq -r '.wallClockSeconds' <<<"$pending_json")"
+  AR_RUN_OUTPUT_TAIL="$(jq -r '.benchmarkOutputTail // ""' <<<"$pending_json")"
+  AR_RUN_OUTPUT_FILE=""
+  AR_RUN_CHECKS_PASS="$(jq -r 'if .checksPass == null then "null" else (.checksPass|tostring) end' <<<"$pending_json")"
+  AR_RUN_CHECKS_TIMED_OUT="$(jq -r 'if .checksTimedOut then 1 else 0 end' <<<"$pending_json")"
+  AR_RUN_CHECKS_DURATION="$(jq -r '.checksDuration' <<<"$pending_json")"
+  AR_RUN_CHECKS_TAIL="$(jq -r '.checksOutputTail // ""' <<<"$pending_json")"
+  AR_RUN_CHECKS_OUTPUT_FILE=""
+  AR_PARSED_PRIMARY="$(jq -r 'if .metric == null then "" else (.metric|tostring) end' <<<"$pending_json")"
+}
+
+ar_run_experiment_print_json() {
+  local pending_json
+  pending_json="$(ar_pending_run_json)"
+  jq -nc \
+    --argjson run "$pending_json" \
+    --argjson baselineMissing "$( [[ "$AR_STATE_CURRENT_COUNT" == "0" ]] && printf 'true' || printf 'false' )" \
+    '{
+      pendingRun: $run,
+      baselineMissing: $baselineMissing
+    }'
 }
 
 ar_cli_command() {
@@ -495,6 +585,26 @@ ar_init_command() {
   local cli_cmd
   cli_cmd="$(ar_cli_command)"
   ar_info "Next step: run '$cli_cmd setup --project-dir $AR_SESSION_DIR --adapter generic' or '$cli_cmd loop --project-dir $AR_SESSION_DIR --adapter codex-cli'."
+}
+
+ar_init_experiment_command() {
+  local project_dir="$PWD"
+  local args=("$@")
+  while (( "$#" )); do
+    case "$1" in
+      --project-dir) project_dir="$2"; shift 2 ;;
+      *) shift ;;
+    esac
+  done
+
+  ar_init_command "${args[@]}"
+  ar_load_paths "$project_dir"
+  local cli_cmd
+  cli_cmd="$(ar_cli_command)"
+  ar_info "Codex-managed next steps:"
+  printf '  1. Edit files for one experiment.\n'
+  printf '  2. Run %s run-experiment --project-dir %s --json\n' "$cli_cmd" "$AR_SESSION_DIR"
+  printf '  3. Run %s log-experiment --project-dir %s --description \"...\" --hypothesis \"...\"\n' "$cli_cmd" "$AR_SESSION_DIR"
 }
 
 ar_should_stop_loop() {
@@ -846,11 +956,12 @@ ar_status_lock_json() {
 
 ar_status_print_json() {
   local limit="$1"
-  local recent segments runtime_json lock_json secondary_json
+  local recent segments runtime_json lock_json secondary_json pending_run_json
   recent="$(ar_status_recent_runs_json "$limit")"
   segments="$(ar_status_segments_json)"
   runtime_json="$(ar_status_runtime_json)"
   lock_json="$(ar_status_lock_json)"
+  pending_run_json="$(ar_pending_run_json)"
   secondary_json="$(printf '%s\n' "${AR_STATE_SECONDARY_NAMES[@]:-}" | jq -Rcs 'split("\n") | map(select(length > 0))')"
 
   jq -nc \
@@ -875,6 +986,7 @@ ar_status_print_json() {
     --argjson segments "$segments" \
     --argjson runtime "$runtime_json" \
     --argjson lock "$lock_json" \
+    --argjson pendingRun "$pending_run_json" \
     '{
       name: $name,
       metric: {
@@ -900,8 +1012,33 @@ ar_status_print_json() {
       recentRuns: $recentRuns,
       segments: $segments,
       runtime: $runtime,
-      lock: $lock
+      lock: $lock,
+      pendingRun: $pendingRun
     }'
+}
+
+ar_status_experiment_command() {
+  local args=(--json)
+  while (( "$#" )); do
+    case "$1" in
+      --project-dir|--limit)
+        args+=("$1" "$2")
+        shift 2
+        ;;
+      --json)
+        shift
+        ;;
+      -h|--help)
+        ar_usage
+        return 0
+        ;;
+      *)
+        ar_die "Unknown status-experiment option: $1"
+        ;;
+    esac
+  done
+
+  ar_status_command "${args[@]}"
 }
 
 ar_status_command() {
@@ -1076,6 +1213,7 @@ ar_run_command() {
   fi
 
   ar_load_paths "$project_dir"
+  ar_pending_run_clear
   [[ -n "$adapter" ]] || adapter="$(ar_default_adapter)"
   local exit_code=0
   if ar_run_iteration "$adapter" "$AR_ALLOW_NEW_SECONDARY_METRICS"; then
@@ -1085,6 +1223,142 @@ ar_run_command() {
   fi
   ar_runtime_clear
   return "$exit_code"
+}
+
+ar_run_experiment_command() {
+  local project_dir="$PWD"
+  local timeout_seconds="${AUTORESEARCH_TIMEOUT_SECONDS:-600}"
+  local checks_timeout_seconds="${AUTORESEARCH_CHECKS_TIMEOUT_SECONDS:-300}"
+  local json_mode=0
+
+  while (( "$#" )); do
+    case "$1" in
+      --project-dir) project_dir="$2"; shift 2 ;;
+      --timeout-seconds) timeout_seconds="$2"; shift 2 ;;
+      --checks-timeout-seconds) checks_timeout_seconds="$2"; shift 2 ;;
+      --json) json_mode=1; shift ;;
+      -h|--help) ar_usage; return 0 ;;
+      *) ar_die "Unknown run-experiment option: $1" ;;
+    esac
+  done
+
+  ar_load_paths "$project_dir"
+  ar_require_session_files
+  ar_state_replay
+  ar_pending_run_clear
+  ar_runtime_write benchmark manual "running benchmark" "manual experiment"
+  ar_runner_run_benchmark "$timeout_seconds" "$checks_timeout_seconds" "$AR_STATE_METRIC_NAME"
+
+  local metric metrics_json
+  metric="${AR_PARSED_PRIMARY:-0}"
+  metrics_json="$(ar_metric_metrics_json "$AR_STATE_METRIC_NAME")"
+  ar_pending_run_write "$metric" "$metrics_json" "$( [[ -n "$AR_PARSED_PRIMARY" ]] && printf '1' || printf '0' )"
+  ar_runtime_clear
+
+  if [[ "$json_mode" == "1" ]]; then
+    ar_run_experiment_print_json
+    return 0
+  fi
+
+  printf 'run-experiment complete\n'
+  printf '  baseline_missing: %s\n' "$( [[ "$AR_STATE_CURRENT_COUNT" == "0" ]] && printf 'true' || printf 'false' )"
+  printf '  benchmark_exit=%s timed_out=%s duration=%ss\n' "$AR_RUN_EXIT_CODE" "$AR_RUN_TIMED_OUT" "$AR_RUN_DURATION_SECONDS"
+  if [[ -n "$AR_PARSED_PRIMARY" ]]; then
+    printf '  metric: %s=%s\n' "$AR_STATE_METRIC_NAME" "$(ar_metric_pretty "$AR_PARSED_PRIMARY" "$AR_STATE_METRIC_UNIT")"
+  else
+    printf '  metric: missing\n'
+  fi
+  if [[ "$AR_RUN_CHECKS_PASS" == "true" ]]; then
+    printf '  checks: passed in %ss\n' "$AR_RUN_CHECKS_DURATION"
+  elif [[ "$AR_RUN_CHECKS_PASS" == "false" ]]; then
+    printf '  checks: failed in %ss (timed_out=%s)\n' "$AR_RUN_CHECKS_DURATION" "$AR_RUN_CHECKS_TIMED_OUT"
+  else
+    printf '  checks: not run\n'
+  fi
+  printf '  pending_run: %s\n' "$AR_PENDING_RUN_PATH"
+}
+
+ar_log_experiment_command() {
+  local project_dir="$PWD"
+  local description=""
+  local hypothesis=""
+  local notes=""
+  local json_mode=0
+  local ideas_json='[]'
+  local parsed=()
+
+  while (( "$#" )); do
+    case "$1" in
+      --project-dir) project_dir="$2"; shift 2 ;;
+      --description) description="$2"; shift 2 ;;
+      --hypothesis) hypothesis="$2"; shift 2 ;;
+      --notes) notes="$2"; shift 2 ;;
+      --idea)
+        ideas_json="$(jq -nc --argjson arr "$ideas_json" --arg idea "$2" '$arr + [$idea]')"
+        shift 2
+        ;;
+      --force-new-metrics) parsed+=("$1"); shift ;;
+      --json) json_mode=1; shift ;;
+      -h|--help) ar_usage; return 0 ;;
+      *) ar_die "Unknown log-experiment option: $1" ;;
+    esac
+  done
+
+  [[ -n "$description" ]] || ar_die "log-experiment requires --description"
+  [[ -n "$hypothesis" ]] || ar_die "log-experiment requires --hypothesis"
+
+  if (( ${#parsed[@]} > 0 )); then
+    ar_parse_common_run_flags "${parsed[@]}" >/dev/null
+  else
+    AR_ALLOW_NEW_SECONDARY_METRICS=0
+  fi
+
+  ar_load_paths "$project_dir"
+  ar_require_session_files
+  ar_state_replay
+  [[ -f "$AR_PENDING_RUN_PATH" ]] || ar_die "No pending run. Run 'autoresearch run-experiment' first."
+
+  local pending_json metric metrics_json status confidence final_notes
+  pending_json="$(ar_pending_run_json)"
+  metric="$(jq -r 'if .metric == null then "0" else (.metric|tostring) end' <<<"$pending_json")"
+  metrics_json="$(jq -c '.metrics // {}' <<<"$pending_json")"
+  ar_pending_run_hydrate_runner_state "$pending_json"
+  ar_classify_result "$metric" "$metrics_json" "$AR_ALLOW_NEW_SECONDARY_METRICS"
+  status="$AR_LAST_CLASSIFIED_STATUS"
+  confidence="$(ar_predict_confidence_for_result "$status" "$metric")"
+  final_notes="$notes"
+
+  if [[ "$AR_LAST_FAILURE_REASON" == "secondary_metric_contract_violation" ]]; then
+    final_notes="$(ar_trim "$final_notes ${AR_STATE_METRIC_VALIDATION_ERROR}")"
+  elif [[ "$AR_LAST_FAILURE_REASON" == "missing_primary_metric" ]]; then
+    final_notes="$(ar_trim "$final_notes benchmark passed but did not emit primary METRIC line")"
+  elif [[ "$AR_STATE_CURRENT_COUNT" == "0" && "$status" == "keep" ]]; then
+    final_notes="$(ar_trim "$final_notes baseline run")"
+  fi
+
+  ar_run_one_result "$status" "$description" "$hypothesis" "$final_notes" "manual" "$metrics_json" "$metric" "$confidence" "$AR_LAST_FAILURE_REASON"
+  ar_emit_run_summary "$status" "$metric" "$description" "$confidence"
+  ar_pending_run_clear
+  ar_adapter_append_ideas "$ideas_json"
+  ar_runtime_clear
+
+  if [[ "$status" == "crash" ]]; then
+    printf '  benchmark tail:\n%s\n' "${AR_RUN_OUTPUT_TAIL:-}" >&2
+  elif [[ "$status" == "checks_failed" ]]; then
+    printf '  checks tail:\n%s\n' "${AR_RUN_CHECKS_TAIL:-}" >&2
+  fi
+
+  if [[ "$json_mode" == "1" ]]; then
+    jq -nc \
+      --arg status "$status" \
+      --arg failureReason "$AR_LAST_FAILURE_REASON" \
+      --arg confidence "$confidence" \
+      '{
+        status: $status,
+        failureReason: $failureReason,
+        confidence: (if $confidence == "null" then null else ($confidence|tonumber) end)
+      }'
+  fi
 }
 
 ar_loop_command() {
@@ -1105,6 +1379,7 @@ ar_loop_command() {
   done
 
   ar_load_paths "$project_dir"
+  ar_pending_run_clear
   [[ -n "$adapter" ]] || adapter="$(ar_default_adapter)"
   ar_lock_acquire
   ar_require_session_files
@@ -1147,8 +1422,12 @@ ar_clear_command() {
   done
 
   ar_load_paths "$project_dir"
-  rm -f "$AR_JSONL_PATH" "$AR_RUNTIME_PATH" "$AR_STOP_PATH" "$AR_LOCK_PATH"
+  rm -f "$AR_JSONL_PATH" "$AR_RUNTIME_PATH" "$AR_STOP_PATH" "$AR_LOCK_PATH" "$AR_PENDING_RUN_PATH"
   ar_info "Cleared autoresearch.jsonl and runtime control files."
+}
+
+ar_clear_experiment_command() {
+  ar_clear_command "$@"
 }
 
 ar_stop_command() {
@@ -1236,12 +1515,17 @@ ar_main() {
   case "$command" in
     setup) ar_setup_command "$@" ;;
     init) ar_init_command "$@" ;;
+    init-experiment) ar_init_experiment_command "$@" ;;
     run) ar_run_command "$@" ;;
+    run-experiment) ar_run_experiment_command "$@" ;;
+    log-experiment) ar_log_experiment_command "$@" ;;
     loop|resume) ar_loop_command "$@" ;;
     status) ar_status_command "$@" ;;
+    status-experiment) ar_status_experiment_command "$@" ;;
     watch) ar_watch_command "$@" ;;
     repair) ar_repair_command "$@" ;;
     clear) ar_clear_command "$@" ;;
+    clear-experiment) ar_clear_experiment_command "$@" ;;
     stop) ar_stop_command "$@" ;;
     doctor) ar_doctor_command "$@" ;;
     -h|--help|help) ar_usage ;;

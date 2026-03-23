@@ -84,6 +84,7 @@ lib/git.sh                 # commit/revert logic
 lib/metrics.sh             # METRIC parsing + confidence math
 lib/adapter.sh             # adapter dispatch + prompt construction + retries
 lib/adapters/*.sh          # Claude/Codex/generic adapters
+skills/autoresearch-codex/ # single-session Codex workflow guidance
 templates/*.tpl            # bootstrap templates for new sessions
 docs/*.md                  # porting notes + file format
 ```
@@ -134,6 +135,30 @@ Run the loop:
 ```bash
 autoresearch loop
 ```
+
+## Codex-managed flow
+
+If Codex is the coding agent, avoid nested `codex exec` inside `autoresearch.adapter.sh`.
+Instead, let Codex edit files directly and use the local experiment commands:
+
+```bash
+autoresearch init-experiment \
+  --name "Optimize test runtime" \
+  --objective "Reduce end-to-end test runtime without changing behavior" \
+  --metric-name total_ms \
+  --metric-unit ms \
+  --direction lower \
+  --benchmark-command 'pnpm test:perf'
+
+autoresearch run-experiment --json
+autoresearch log-experiment \
+  --description "memoize parser cache" \
+  --hypothesis "avoid repeated parse work"
+autoresearch status-experiment
+```
+
+`run-experiment` persists the most recent benchmark/checks result under `.git/autoresearch/pending-run.json`.
+`log-experiment` consumes that pending result, decides `keep` / `discard` / `crash` / `checks_failed`, then commits or reverts automatically.
 
 Check status:
 
@@ -258,16 +283,21 @@ Safe stop signal consumed at the next loop boundary.
 ```bash
 autoresearch setup
 autoresearch init
+autoresearch init-experiment
 autoresearch run
+autoresearch run-experiment
+autoresearch log-experiment --description "..." --hypothesis "..."
 autoresearch loop
 autoresearch resume
 autoresearch status
 autoresearch status --json
+autoresearch status-experiment
 autoresearch watch
 autoresearch repair
 autoresearch doctor --adapter claude-code
 autoresearch stop
 autoresearch clear
+autoresearch clear-experiment
 ```
 
 ## Design notes
